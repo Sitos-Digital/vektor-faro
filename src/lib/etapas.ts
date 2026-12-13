@@ -32,6 +32,7 @@ export const AGENTES: Record<string, string> = {
   VOCE: "Você",
   AGENTE: "Agente",
   IA: "IA",
+  API: "API",
 };
 
 export const brl = (centavos: number | null | undefined) =>

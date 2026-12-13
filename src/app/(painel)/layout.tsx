@@ -16,10 +16,11 @@ async function sair() {
 
 export default async function LayoutPainel({ children }: { children: React.ReactNode }) {
   const usuario = await exigirUsuario();
-  const [geral, resumo, naoLidas] = await Promise.all([
+  const [geral, resumo, naoLidas, filaInstagram] = await Promise.all([
     configGeral(),
     resumoIntegracoes(),
     db.negocio.count({ where: { etapa: "RESPONDEU", conversaPausada: false } }),
+    db.instagramQueue.count({ where: { enviadoEm: null } }),
   ]);
   const grupos = [
     {
@@ -31,6 +32,7 @@ export default async function LayoutPainel({ children }: { children: React.React
         { href: "/oportunidades", nome: "Oportunidades", icone: "alvo" as const },
         { href: "/rastreamento", nome: "Rastreamento", icone: "cursor" as const },
         { href: "/conversas", nome: "Conversas", conta: naoLidas, icone: "conversas" as const },
+        { href: "/instagram", nome: "Fila Instagram", conta: filaInstagram, icone: "instagram" as const },
         { href: "/travas", nome: "Travas", icone: "escudo" as const },
       ],
     },

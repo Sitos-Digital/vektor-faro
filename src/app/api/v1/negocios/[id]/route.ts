@@ -25,8 +25,9 @@ export const GET = rota<{ id: string }>(async (req, _, { id }) => {
 
 const opt = z.string().trim().max(400).nullish();
 export const PATCH = rota<{ id: string }>(async (req, _, { id }) => {
-  const d = await corpo(req, z.object({ nome: z.string().trim().min(2).max(200).optional(), whatsapp: opt, cidade: opt, categoria: opt, endereco: opt, site: opt, instagram: opt, observacoes: z.string().max(4000).nullish(), conversaPausada: z.boolean().optional() }));
+  const d = await corpo(req, z.object({ nome: z.string().trim().min(2).max(200).optional(), whatsapp: opt, email: z.string().trim().email().max(320).nullish(), cidade: opt, categoria: opt, endereco: opt, site: opt, instagram: opt, subestado: z.string().trim().max(80).nullish(), score: z.number().int().min(0).max(100).nullish(), scoreVersao: z.string().trim().max(40).nullish(), scoreDetalhe: z.string().max(8000).nullish(), observacoes: z.string().max(4000).nullish(), conversaPausada: z.boolean().optional() }));
   const dados: Record<string, unknown> = { ...d };
+  if (d.email !== undefined) dados.email = d.email?.trim().toLowerCase() || null;
   if (d.whatsapp !== undefined) {
     const w = d.whatsapp ? normalizarNumero(d.whatsapp) : null;
     if (d.whatsapp && !w) throw new ErroApi(400, "whatsapp_invalido", "WhatsApp inválido.");

@@ -83,6 +83,7 @@ export type NovoNegocio = {
   nome: string;
   whatsapp?: string | null;
   telefone?: string | null;
+  email?: string | null;
   cidade?: string | null;
   categoria?: string | null;
   endereco?: string | null;
@@ -116,6 +117,7 @@ export async function criarNegocio(dados: NovoNegocio, autor: Autor): Promise<{ 
       nome: dados.nome.trim().slice(0, 200),
       whatsapp,
       telefone: dados.telefone ?? null,
+      email: dados.email?.trim().toLowerCase() || null,
       cidade: dados.cidade ?? null,
       categoria: dados.categoria ?? null,
       endereco: dados.endereco ?? null,

@@ -25,6 +25,7 @@ const esquema = z.object({
   nome: z.string().trim().min(2).max(200),
   whatsapp: opt,
   telefone: opt,
+  email: z.string().trim().email().max(320).nullish(),
   cidade: opt,
   categoria: opt,
   endereco: opt,

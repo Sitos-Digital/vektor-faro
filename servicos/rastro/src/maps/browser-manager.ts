@@ -1,11 +1,15 @@
 import path from "node:path";
 import fs from "node:fs/promises";
 import { chromium, type BrowserContext, type Page } from "playwright";
+import { adquirirLockChromium, type LockChromium } from "../chromium-lock";
 
 export type EstadoJanela = { visivel: boolean; aberto: boolean; buscando: boolean; trocaPendente: boolean };
 
 class BrowserManager {
   private context?: Promise<BrowserContext>;
+  private lock?: LockChromium;
+  private idleTimer?: NodeJS.Timeout;
+  private readonly idleMs = Number(process.env.RASTRO_IDLE_CLOSE_MS) || 60_000;
   private active = 0;
   private waiters: Array<() => void> = [];
   private sessions = new Map<string, Page>();
@@ -25,16 +29,57 @@ class BrowserManager {
   private async visivel() { await this.carregarEscolha(); return this.visivelEscolhido ?? process.env.GOOGLE_MAPS_HEADLESS !== "1"; }
 
   private async getContext() {
-    return this.context ||= (async () => {
-      await fs.mkdir(this.profileDir, { recursive: true });
-      const visivel = await this.visivel();
-      const context = await chromium.launchPersistentContext(this.profileDir, { headless: !visivel, locale: "pt-BR", viewport: { width: 1440, height: 900 }, args: ["--lang=pt-BR"] });
-      this.visivelAberto = visivel;
-      // Janela fechada (à mão ou por queda do Chromium): esquece o contexto para a próxima busca abrir outro,
-      // em vez de responder erro_interno para sempre.
-      context.on("close", () => { this.context = undefined; this.visivelAberto = undefined; this.sessions.clear(); this.active = 0; this.waiters.splice(0).forEach(w => w()); });
-      return context;
+    if (this.context) return this.context;
+    this.cancelarFechamentoOcioso();
+    // Lock liberado por uma janela fechada mas ainda em finalização.
+    await this.soltarLock();
+    this.context = (async () => {
+      const lock = await adquirirLockChromium(Number(process.env.RASTRO_LOCK_TIMEOUT_MS) || undefined);
+      try {
+        await fs.mkdir(this.profileDir, { recursive: true });
+        const visivel = await this.visivel();
+        const context = await chromium.launchPersistentContext(this.profileDir, { headless: !visivel, locale: "pt-BR", viewport: { width: 1440, height: 900 }, args: ["--lang=pt-BR"] });
+        this.visivelAberto = visivel;
+        this.lock = lock;
+        // Janela fechada (à mão ou por queda do Chromium): esquece o contexto para a próxima busca abrir outro,
+        // em vez de responder erro_interno para sempre, e libera o lock global.
+        context.on("close", () => {
+          this.cancelarFechamentoOcioso();
+          this.context = undefined;
+          this.visivelAberto = undefined;
+          this.sessions.clear();
+          this.active = 0;
+          this.waiters.splice(0).forEach(w => w());
+          void this.soltarLock();
+        });
+        return context;
+      } catch (error) {
+        await lock.release().catch(() => undefined);
+        throw error;
+      }
     })().catch(error => { this.context = undefined; throw error; });
+    return this.context;
+  }
+
+  private cancelarFechamentoOcioso() {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = undefined;
+  }
+
+  /** Sem busca ativa, fecha o Chromium depois de N ms e libera a vez para o sidecar. */
+  private agendarFechamentoOcioso() {
+    this.cancelarFechamentoOcioso();
+    if (!this.context || this.active > 0 || this.waiters.length > 0) return;
+    this.idleTimer = setTimeout(() => {
+      if (this.active === 0 && this.waiters.length === 0) void this.close();
+    }, this.idleMs);
+    this.idleTimer.unref?.();
+  }
+
+  private async soltarLock() {
+    const lock = this.lock;
+    this.lock = undefined;
+    if (lock) await lock.release().catch(() => undefined);
   }
 
   async estadoJanela(): Promise<EstadoJanela> {
@@ -61,6 +106,7 @@ class BrowserManager {
   /** Traz a janela para a frente (abre o Maps se não houver busca), para resolver captcha ou aquecer o perfil. Só no modo visível. */
   async abrirJanela() {
     if (!(await this.visivel())) return false;
+    this.cancelarFechamentoOcioso();
     await this.trocarSeParado();
     const context = await this.getContext();
     const emUso = [...this.sessions.values()].find(p => !p.isClosed());
@@ -72,6 +118,7 @@ class BrowserManager {
   }
   private ehDeSessao(p: Page) { return [...this.sessions.values()].includes(p); }
   async page(sessionId: string): Promise<Page> {
+    this.cancelarFechamentoOcioso();
     const retained = this.sessions.get(sessionId); if (retained && !retained.isClosed()) { await retained.bringToFront(); return retained; }
     if (this.active >= 2) await new Promise<void>(resolve => this.waiters.push(resolve));
     this.active++;
@@ -80,14 +127,22 @@ class BrowserManager {
     const page = existing || await context.newPage(); this.sessions.set(sessionId, page); return page;
   }
   async release(sessionId: string, page: Page, retain = false) {
-    if (retain) { await page.bringToFront().catch(() => undefined); return; }
+    if (retain) { this.cancelarFechamentoOcioso(); await page.bringToFront().catch(() => undefined); return; }
     this.sessions.delete(sessionId); await page.close().catch(() => undefined); this.active--;
     // Troca de modo pedida no meio da busca: aplica agora que acabou (se ninguém estiver esperando a vez).
-    if (this.active === 0 && this.waiters.length === 0) await this.trocarSeParado().catch(() => undefined);
+    if (this.active === 0 && this.waiters.length === 0) {
+      await this.trocarSeParado().catch(() => undefined);
+      this.agendarFechamentoOcioso();
+    }
     this.waiters.shift()?.();
   }
   async focus(sessionId: string) { const page = this.sessions.get(sessionId); if (page && !page.isClosed()) { await page.bringToFront(); return true; } return false; }
-  async close() { if (this.context) await (await this.context).close().catch(() => undefined); this.context = undefined; }
+  async close() {
+    this.cancelarFechamentoOcioso();
+    if (this.context) await (await this.context).close().catch(() => undefined);
+    this.context = undefined;
+    await this.soltarLock();
+  }
   async executablePath() { return chromium.executablePath(); }
 }
 
